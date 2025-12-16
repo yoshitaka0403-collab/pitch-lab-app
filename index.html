@@ -1,0 +1,1748 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
+  ScatterChart, Scatter, ReferenceLine, BarChart, Bar, Cell, LabelList, Legend
+} from 'recharts';
+import { 
+  Upload, FileText, Calendar, Activity, Database, 
+  ChevronRight, Trash2, Filter, X, Target, Menu, Shield, 
+  Plus, Edit3, Save, Clipboard, Share2, CheckSquare, HelpCircle, Copy,
+  Monitor, ArrowLeft, Download, ArrowUp, ArrowDown, User, Settings, List, BarChart2, FileSpreadsheet, Camera,
+  Smile, Frown, Battery, Zap, Video, Link as LinkIcon, ChevronDown, ChevronUp, AlertCircle
+} from 'lucide-react';
+
+/**
+ * ------------------------------------------------------------------
+ * 定数・ユーティリティ
+ * ------------------------------------------------------------------
+ */
+
+const PITCH_COLORS = {
+  'Fastball': '#3b82f6', 'FB': '#3b82f6', '4-Seam': '#3b82f6',
+  '2-Seam': '#0ea5e9', 'TwoSeam': '#0ea5e9', '2S': '#0ea5e9',
+  'Sinker': '#06b6d4', 'SI': '#06b6d4',
+  'Cutter': '#ef4444', 'CT': '#ef4444',
+  'Slider': '#eab308', 'SL': '#eab308', 'Sweeper': '#facc15',
+  'Curveball': '#22c55e', 'CB': '#22c55e',
+  'ChangeUp': '#f97316', 'CH': '#f97316',
+  'Splitter': '#a855f7', 'FS': '#a855f7',
+  'Forkball': '#9333ea', 'FO': '#9333ea',
+  'Shoot': '#f59e0b', 'SH': '#f59e0b',
+  'Screwball': '#10b981', 'SC': '#10b981',
+  'Other': '#94a3b8'
+};
+
+const getPitchColor = (type) => PITCH_COLORS[type] || PITCH_COLORS['Other'];
+
+const ACTIVITY_TYPES = [
+  { id: 'Bullpen', label: 'ピッチング', color: '#3b82f6', defaultCount: 0 }, 
+  { id: 'Game', label: '試合', color: '#ef4444', defaultCount: 0 },
+  { id: 'CatchBall', label: 'CB', color: '#22c55e', defaultCount: 30 },
+  { id: 'LongToss', label: '遠投', color: '#f97316', defaultCount: 20 },
+  { id: 'NetThrow', label: 'ネットスロー', color: '#a855f7', defaultCount: 30 },
+  { id: 'NoThrow', label: 'ノースロー', color: '#94a3b8', defaultCount: 0 },
+  { id: 'Training', label: 'トレーニングのみ', color: '#64748b', defaultCount: 0 },
+];
+
+const CONDITION_LABELS = {
+  1: { label: '悪い', icon: Frown, color: '#ef4444' },
+  2: { label: '重い', icon: Battery, color: '#f97316' },
+  3: { label: '普通', icon: Smile, color: '#eab308' },
+  4: { label: '良い', icon: Zap, color: '#84cc16' },
+  5: { label: '最高', icon: Activity, color: '#22c55e' },
+};
+
+/**
+ * 角度(度数)または文字列から時計表記(HH:MM)に変換する関数
+ */
+const formatTiltToClock = (value) => {
+  if (value === null || value === undefined || value === '') return '-';
+  
+  if (typeof value === 'string' && value.includes(':')) {
+    return value;
+  }
+
+  const degrees = parseFloat(value);
+  if (!isNaN(degrees)) {
+    let totalHours = degrees / 30;
+    if (totalHours === 0 || totalHours === 12) return "12:00";
+    let hours = Math.floor(totalHours);
+    if (hours === 0) hours = 12;
+    const minutesDecimal = totalHours - Math.floor(totalHours);
+    const minutes = Math.round(minutesDecimal * 60);
+    const minutesStr = minutes < 10 ? `0${minutes}` : `${minutes}`;
+    return `${hours}:${minutesStr}`;
+  }
+  return value;
+};
+
+// 日付文字列を YYYY-MM-DD 形式に正規化するヘルパー関数
+const normalizeDate = (dateStr) => {
+  if (!dateStr) return 'Unknown Date';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr; 
+  
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const parseCSV = (text) => {
+  const lines = text.split('\n').filter(line => line.trim() !== '');
+  if (lines.length < 2) return [];
+
+  const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, ''));
+  const getIndex = (keys) => headers.findIndex(h => keys.some(k => h.toLowerCase().includes(k.toLowerCase())));
+
+  const idxMap = {
+    Date: getIndex(['Date', '日付']),
+    PitchType: getIndex(['TaggedPitchType', 'PitchType', 'AutoPitchType', '球種']),
+    RelSpeed: getIndex(['RelSpeed', 'Velocity', 'Speed', '球速']),
+    SpinRate: getIndex(['SpinRate', 'Spin', '回転数']),
+    IVB: getIndex(['InducedVertBreak', 'VertBreak', 'VerticalBreak', 'IVB', '縦変化']),
+    HB: getIndex(['HorzBreak', 'HorizontalBreak', 'HB', '横変化']),
+    Efficiency: getIndex(['SpinEfficiency', 'Efficiency', '回転効率']),
+    Tilt: getIndex(['SpinAxis', 'Tilt', 'Axis', 'TiltTime']),
+    Extension: getIndex(['Extension', 'Ext', 'エクステンション']),
+    ReleaseHeight: getIndex(['ReleaseHeight', 'RelHeight', 'リリース高さ', 'リリース高']),
+  };
+
+  const data = [];
+  for (let i = 1; i < lines.length; i++) {
+    const row = lines[i].split(',').map(c => c.trim().replace(/"/g, ''));
+    if (row.length < headers.length) continue;
+    if (!row[idxMap.RelSpeed] || !row[idxMap.IVB]) continue;
+
+    let eff = idxMap.Efficiency > -1 ? parseFloat(row[idxMap.Efficiency]) : null;
+    if (eff !== null && eff <= 1.0) {
+      eff = eff * 100;
+    }
+
+    const rawDate = row[idxMap.Date];
+    const normalizedDate = normalizeDate(rawDate);
+
+    data.push({
+      id: `imported-${Date.now()}-${i}`,
+      date: normalizedDate,
+      type: row[idxMap.PitchType] || 'Unknown',
+      velo: parseFloat(row[idxMap.RelSpeed]),
+      spin: parseFloat(row[idxMap.SpinRate]),
+      ivb: parseFloat(row[idxMap.IVB]),
+      hb: parseFloat(row[idxMap.HB]),
+      eff: eff,
+      tilt: idxMap.Tilt > -1 ? row[idxMap.Tilt] : null,
+      ext: idxMap.Extension > -1 ? parseFloat(row[idxMap.Extension]) : null,
+      relHeight: idxMap.ReleaseHeight > -1 ? parseFloat(row[idxMap.ReleaseHeight]) : null,
+    });
+  }
+  return data;
+};
+
+const generateMockData = () => {
+  const baseDate = new Date();
+  const dates = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(baseDate);
+    d.setDate(d.getDate() - (6 - i)); 
+    return d.toISOString().split('T')[0];
+  });
+  
+  const mockPitches = [];
+  const mockNotes = {}; 
+
+  dates.forEach((date, i) => {
+    if (i % 2 !== 0) {
+      const condition = Math.sin(i) * 2;
+      for (let k = 0; k < 15; k++) {
+        mockPitches.push({
+          id: `mock-${date}-fb-${k}`,
+          date: date,
+          type: 'Fastball',
+          velo: 140 + condition + Math.random() * 4 - 2,
+          spin: 2200 + condition * 50 + Math.random() * 100 - 50,
+          ivb: 48 + condition + Math.random() * 6 - 3,
+          hb: 20 + Math.random() * 8 - 4,
+          eff: 98 + Math.random() * 2,
+          tilt: '12:45',
+          ext: 1.90 + Math.random() * 0.1,
+          relHeight: 1.75 + Math.random() * 0.05
+        });
+      }
+      for (let k = 0; k < 10; k++) {
+        mockPitches.push({
+          id: `mock-${date}-sl-${k}`,
+          date: date,
+          type: 'Slider',
+          velo: 125 + Math.random() * 4 - 2,
+          spin: 2400 + Math.random() * 150,
+          ivb: 5 + Math.random() * 6 - 3,
+          hb: -15 + Math.random() * 6 - 3,
+          eff: 65 + Math.random() * 10,
+          tilt: '9:30',
+          ext: 1.85 + Math.random() * 0.1,
+          relHeight: 1.70 + Math.random() * 0.05
+        });
+      }
+      mockNotes[date] = {
+        activities: [{ id: 'CatchBall', count: 20 }, { id: 'Bullpen', count: 0 }],
+        condition: 4, 
+        conditionMemo: '肩の回りが非常に良い。肘の違和感なし。',
+        videoUrls: ['https://youtube.com/example'],
+        memo: 'ストレートのホップ感よし。スライダーの曲がり始めを遅くする意識。'
+      };
+    } else {
+      if (i === 6) { 
+      } else if (i === 0) {
+        mockNotes[date] = { 
+          activities: [{ id: 'NoThrow', count: 0 }], 
+          condition: 3, 
+          conditionMemo: '休養日。ストレッチ重点。',
+          memo: '完全休養日。' 
+        };
+      } else {
+        mockNotes[date] = { 
+          activities: [{ id: 'CatchBall', count: 40 }, { id: 'LongToss', count: 20 }], 
+          condition: 2, 
+          conditionMemo: '少し前腕に張りあり。',
+          memo: '遠投でフォーム確認。指のかかりを確認した。' 
+        };
+      }
+    }
+  });
+  return { pitches: mockPitches, notes: mockNotes };
+};
+
+/**
+ * ------------------------------------------------------------------
+ * サブコンポーネント
+ * ------------------------------------------------------------------
+ */
+
+const ChartInfoModal = ({ title, content, onClose }) => (
+  <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={onClose}>
+    <div className="bg-slate-900 border border-yellow-600/50 p-6 rounded-xl max-w-sm w-full shadow-2xl relative" onClick={e => e.stopPropagation()}>
+      <button onClick={onClose} className="absolute top-3 right-3 text-slate-400 hover:text-white"><X size={20} /></button>
+      <h3 className="text-yellow-500 font-bold mb-3 flex items-center gap-2">
+        <HelpCircle size={18} /> {title}
+      </h3>
+      <div className="text-sm text-slate-200 leading-relaxed space-y-3">
+        {content}
+      </div>
+    </div>
+  </div>
+);
+
+// 新しい確認モーダルコンポーネント
+const ConfirmModal = ({ title, message, onConfirm, onCancel }) => (
+  <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={onCancel}>
+    <div className="bg-slate-900 border border-slate-700 p-6 rounded-xl max-w-sm w-full shadow-2xl relative" onClick={e => e.stopPropagation()}>
+      <h3 className="text-white font-bold text-lg mb-2 flex items-center gap-2">
+        <AlertCircle className="text-red-500" /> {title}
+      </h3>
+      <div className="text-slate-300 text-sm mb-6 whitespace-pre-wrap leading-relaxed">
+        {message}
+      </div>
+      <div className="flex gap-3 justify-end">
+        <button onClick={onCancel} className="px-4 py-2 text-slate-400 hover:text-white text-sm font-bold">キャンセル</button>
+        <button onClick={onConfirm} className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded text-sm font-bold">実行する</button>
+      </div>
+    </div>
+  </div>
+);
+
+// 新しいアラートモーダルコンポーネント
+const AlertModal = ({ title, message, onClose }) => (
+  <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={onClose}>
+    <div className="bg-slate-900 border border-slate-700 p-6 rounded-xl max-w-sm w-full shadow-2xl relative" onClick={e => e.stopPropagation()}>
+      <h3 className="text-white font-bold text-lg mb-2">
+        {title}
+      </h3>
+      <div className="text-slate-300 text-sm mb-6 whitespace-pre-wrap leading-relaxed">
+        {message}
+      </div>
+      <div className="flex justify-end">
+        <button onClick={onClose} className="px-6 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm font-bold">OK</button>
+      </div>
+    </div>
+  </div>
+);
+
+// プロフィール入力画面（画像アップロード機能、目標設定付き）
+const WelcomeScreen = ({ onStart, initialData }) => {
+  const [name, setName] = useState(initialData?.name || '');
+  const [grade, setGrade] = useState(initialData?.grade || '');
+  const [logo, setLogo] = useState(initialData?.logo || null);
+  // 目標設定
+  const [targetVelo, setTargetVelo] = useState(initialData?.targetVelo || '');
+  const [targetSpin, setTargetSpin] = useState(initialData?.targetSpin || '');
+
+  const isReady = name.trim() !== '' && grade !== '';
+
+  const handleLogoUpload = (event) => {
+    const file = event.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setLogo(reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (isReady) {
+      onStart({ name, grade, logo, targetVelo, targetSpin });
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] bg-[#0f172a] flex flex-col items-center justify-center p-6 animate-in fade-in duration-300 overflow-y-auto">
+      <div className="w-full max-w-md space-y-6 my-auto">
+        <div className="text-center space-y-2">
+          {/* ロゴ表示エリア */}
+          <div className="relative w-24 h-24 mx-auto mb-4 group">
+            <div className="w-full h-full rounded-full border-4 border-slate-700 bg-slate-800 flex items-center justify-center overflow-hidden relative">
+              {logo ? (
+                <img src={logo} alt="Team Logo" className="w-full h-full object-cover" />
+              ) : (
+                <Shield className="w-10 h-10 text-slate-600" />
+              )}
+              <label className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer">
+                <Camera className="text-white w-8 h-8" />
+                <input type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
+              </label>
+            </div>
+            {!logo && (
+               <div className="absolute bottom-0 right-0 bg-yellow-600 rounded-full p-1.5 border-2 border-[#0f172a] pointer-events-none">
+                 <Camera size={12} className="text-white" />
+               </div>
+            )}
+          </div>
+
+          <h1 className="text-3xl font-bold text-white tracking-wider">JOBU UNIV. <br/><span className="text-yellow-500">Pitch Lab</span></h1>
+          <p className="text-slate-400 text-sm">ピッチングデータ管理・分析アプリ</p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="bg-slate-800/50 border border-slate-700 p-6 rounded-2xl space-y-6 shadow-xl backdrop-blur-sm">
+          <div className="space-y-4">
+            <div>
+              <label className="text-sm font-bold text-slate-300 block mb-2">氏名 <span className="text-red-500">*</span></label>
+              <input 
+                type="text" 
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500 outline-none transition-all placeholder:text-slate-600"
+                placeholder="例: 上武 太郎"
+              />
+            </div>
+
+            <div>
+              <label className="text-sm font-bold text-slate-300 block mb-2">学年 <span className="text-red-500">*</span></label>
+              <div className="grid grid-cols-4 gap-2">
+                {[1, 2, 3, 4].map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGrade(g.toString())}
+                    className={`py-3 rounded-lg font-bold transition-all border ${
+                      grade === g.toString() 
+                        ? 'bg-yellow-600 border-yellow-500 text-white shadow-lg shadow-yellow-900/50' 
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:bg-slate-800'
+                    }`}
+                  >
+                    {g}年
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-700">
+              <label className="text-sm font-bold text-yellow-500 block mb-3 flex items-center gap-2">
+                <Target size={16} /> 目標設定 (任意)
+              </label>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                   <label className="text-xs text-slate-400 block mb-1">目標球速 (km/h)</label>
+                   <input 
+                     type="number"
+                     value={targetVelo}
+                     onChange={(e) => setTargetVelo(e.target.value)}
+                     className="w-full bg-slate-900 border border-slate-600 rounded px-3 py-2 text-white text-right focus:border-yellow-500 outline-none"
+                     placeholder="150"
+                   />
+                </div>
+                <div>
+                   <label className="text-xs text-slate-400 block mb-1">目標回転数 (rpm)</label>
+                   <input 
+                     type="number"
+                     value={targetSpin}
+                     onChange={(e) => setTargetSpin(e.target.value)}
+                     className="w-full bg-slate-900 border border-slate-600 rounded px-3 py-2 text-white text-right focus:border-yellow-500 outline-none"
+                     placeholder="2400"
+                   />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button 
+            type="submit" 
+            disabled={!isReady}
+            className={`w-full py-4 rounded-xl font-bold text-lg transition-all ${
+              isReady 
+                ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-900/50' 
+                : 'bg-slate-700 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            {initialData ? '更新して始める' : 'スタート'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+const TrackmanView = ({ pitch, onClose, pitcherHand }) => {
+  if (!pitch) return null;
+  const displayTilt = formatTiltToClock(pitch.tilt);
+  const calculateDegrees = (tiltStr) => {
+    if (!tiltStr) return 0;
+    if (tiltStr.includes(':')) {
+       const [h, m] = tiltStr.split(':').map(Number);
+       return (h % 12) * 30 + m * 0.5;
+    }
+    const [h, m] = displayTilt.split(':').map(Number);
+    return (h % 12) * 30 + m * 0.5;
+  };
+  const tiltDeg = calculateDegrees(displayTilt);
+
+  const isRight = pitcherHand === 'R';
+  const labelLeft = isRight ? 'スライダー' : 'シュート';
+  const labelRight = isRight ? 'シュート' : 'スライダー';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="bg-slate-900 w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative flex flex-col max-h-[90vh] border border-yellow-600/50">
+        <div className="bg-slate-800 p-4 border-b border-slate-700 flex justify-between items-center shrink-0">
+          <div className="flex items-center gap-2">
+            <span className={`px-3 py-1 rounded-full text-sm font-bold text-white shadow-sm`} style={{backgroundColor: getPitchColor(pitch.type)}}>
+              {pitch.type}
+            </span>
+            <div className="text-xs text-slate-400 font-mono flex flex-col">
+              <span>{pitch.date}</span>
+            </div>
+          </div>
+          <button onClick={onClose} className="w-10 h-10 flex items-center justify-center bg-slate-700 hover:bg-slate-600 rounded-full transition-colors text-white">
+            <X size={24} />
+          </button>
+        </div>
+        <div className="bg-[#0b1120] p-4 md:p-6 overflow-y-auto space-y-4 md:space-y-6">
+          <div className="grid grid-cols-2 gap-3 md:gap-4">
+            <div className="bg-slate-800 p-3 md:p-4 rounded-xl shadow-lg border border-slate-700 text-center">
+              <div className="text-yellow-500 text-[10px] md:text-xs font-bold uppercase mb-1">球速 (RelSpeed)</div>
+              <div className="flex items-baseline justify-center gap-1 flex-wrap">
+                <span className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tighter">{pitch.velo.toFixed(1)}</span>
+                <span className="text-xs md:text-sm font-normal text-slate-400">km/h</span>
+              </div>
+            </div>
+            <div className="bg-slate-800 p-3 md:p-4 rounded-xl shadow-lg border border-slate-700 text-center">
+              <div className="text-yellow-500 text-[10px] md:text-xs font-bold uppercase mb-1">回転数 (SpinRate)</div>
+              <div className="flex items-baseline justify-center gap-1 flex-wrap">
+                <span className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tighter">{Math.round(pitch.spin)}</span>
+                <span className="text-xs md:text-sm font-normal text-slate-400">rpm</span>
+              </div>
+            </div>
+          </div>
+            
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="bg-slate-800 p-2 md:p-3 rounded-lg shadow border border-slate-700 flex flex-col justify-center">
+               <div className="text-[10px] text-slate-400 font-bold uppercase mb-1">回転効率 (Eff)</div>
+               <div className="flex items-baseline justify-center gap-0.5">
+                 <span className="text-lg md:text-xl font-bold text-white">{pitch.eff ? Number(pitch.eff).toFixed(1) : '-'}</span>
+                 <span className="text-xs text-slate-400 font-normal">%</span>
+               </div>
+            </div>
+            <div className="bg-slate-800 p-2 md:p-3 rounded-lg shadow border border-slate-700 flex flex-col justify-center">
+               <div className="text-[10px] text-slate-400 font-bold uppercase mb-1">縦変化 (Vertical)</div>
+               <div className="flex items-baseline justify-center gap-0.5">
+                 <span className="text-lg md:text-xl font-bold text-white">{pitch.ivb.toFixed(1)}</span>
+                 <span className="text-xs text-slate-400 font-normal">cm</span>
+               </div>
+            </div>
+            <div className="bg-slate-800 p-2 md:p-3 rounded-lg shadow border border-slate-700 flex flex-col justify-center">
+               <div className="text-[10px] text-slate-400 font-bold uppercase mb-1">横変化 (Horz)</div>
+               <div className="flex items-baseline justify-center gap-0.5">
+                 <span className="text-lg md:text-xl font-bold text-white">{pitch.hb.toFixed(1)}</span>
+                 <span className="text-xs text-slate-400 font-normal">cm</span>
+               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-center">
+            <div className="bg-slate-800/50 p-2 rounded border border-slate-700/50">
+               <div className="text-[10px] text-slate-500 font-bold uppercase">エクステンション</div>
+               <div className="text-base font-bold text-slate-200">{pitch.ext ? pitch.ext.toFixed(2) : '-'} <span className="text-[10px]">m</span></div>
+            </div>
+            <div className="bg-slate-800/50 p-2 rounded border border-slate-700/50">
+               <div className="text-[10px] text-slate-500 font-bold uppercase">リリース高さ</div>
+               <div className="text-base font-bold text-slate-200">{pitch.relHeight ? pitch.relHeight.toFixed(2) : '-'} <span className="text-[10px]">m</span></div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Tilt Clock */}
+            <div className="bg-slate-800 p-4 rounded-xl shadow border border-slate-700 flex flex-col items-center justify-center py-6">
+               <div className="text-xs text-slate-400 font-bold uppercase mb-4">回転軸 (Spin Axis)</div>
+               <div className="relative w-36 h-36 rounded-full border-2 border-slate-700 bg-slate-900 flex items-center justify-center shadow-[inset_0_0_20px_rgba(0,0,0,0.8)]">
+                  <div className="absolute inset-0 rounded-full border border-slate-600 opacity-30"></div>
+                  {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map(deg => (
+                    <div 
+                      key={deg} 
+                      className={`absolute w-0.5 ${deg % 90 === 0 ? 'h-3 bg-yellow-500' : 'h-1.5 bg-slate-600'} origin-bottom`}
+                      style={{ left: '50%', top: '0', transformOrigin: '50% 72px', transform: `rotate(${deg}deg)` }} 
+                    />
+                  ))}
+                  <div className="absolute z-20 mt-16 font-mono font-bold text-yellow-500 text-lg bg-slate-900/80 px-2 rounded border border-yellow-500/30">
+                    {displayTilt}
+                  </div>
+                  <div 
+                    className="absolute w-1 h-16 bg-gradient-to-t from-yellow-600 to-yellow-300 rounded-full origin-bottom z-10 shadow-[0_0_15px_rgba(234,179,8,0.6)]"
+                    style={{ bottom: '50%', left: '50%', transform: `translateX(-50%) rotate(${tiltDeg}deg)` }}
+                  >
+                    <div className="absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-b-[10px] border-b-yellow-300"></div>
+                  </div>
+                  <div className="absolute w-4 h-4 bg-slate-700 rounded-full z-20 border-2 border-slate-500 shadow-lg"></div>
+               </div>
+            </div>
+
+            {/* Movement Plot */}
+            <div className="bg-slate-800 p-4 rounded-xl shadow border border-slate-700 flex flex-col items-center justify-center aspect-square md:aspect-auto relative overflow-hidden h-64 md:h-auto">
+               <div className="text-xs text-slate-400 font-bold uppercase mb-2 z-10 bg-slate-900/80 px-2 rounded">変化量プロット (±80cm)</div>
+               <div className="relative w-full h-full border border-slate-600 rounded bg-slate-900/50">
+                  <div className="absolute top-1/2 left-0 w-full h-[1px] bg-slate-500/50" />
+                  <div className="absolute left-1/2 top-0 w-[1px] h-full bg-slate-500/50" />
+                  <div className="absolute top-2 left-1/2 -translate-x-1/2 text-[10px] text-slate-500 font-bold">ホップ (UP)</div>
+                  <div className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[10px] text-slate-500 font-bold">沈む (DOWN)</div>
+                  <div className="absolute left-1 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-bold vertical-rl">{labelLeft}</div>
+                  <div className="absolute right-1 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-bold vertical-rl">{labelRight}</div>
+                  <div className="absolute w-6 h-6 rounded-full border-2 border-white shadow-[0_0_10px_rgba(255,255,255,0.5)] transform -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
+                    style={{ backgroundColor: getPitchColor(pitch.type), left: `${50 + (pitch.hb / 80) * 50}%`, bottom: `${50 + (pitch.ivb / 80) * 50}%` }}>
+                    <div className="w-1.5 h-1.5 bg-white rounded-full opacity-80"></div>
+                  </div>
+               </div>
+               <div className="absolute bottom-2 right-2 text-[10px] text-slate-500 bg-slate-900/80 px-1 rounded">捕手視点</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const DailyLogModal = ({ date, initialData, onSave, onClose }) => {
+  const [activities, setActivities] = useState(initialData?.activities || []);
+  const [memo, setMemo] = useState(initialData?.memo || '');
+  const [condition, setCondition] = useState(initialData?.condition || 3); // デフォルト3:普通
+  
+  // 新規追加項目
+  const [conditionMemo, setConditionMemo] = useState(initialData?.conditionMemo || '');
+  const [videoUrls, setVideoUrls] = useState(initialData?.videoUrls || []);
+  const [newVideoUrl, setNewVideoUrl] = useState('');
+  const [isVideosOpen, setIsVideosOpen] = useState(false); // アコーディオン開閉
+
+  const toggleActivity = (actId, defaultCount) => {
+    setActivities(prev => {
+      const exists = prev.find(a => a.id === actId);
+      if (exists) {
+        return prev.filter(a => a.id !== actId);
+      } else {
+        return [...prev, { id: actId, count: defaultCount }];
+      }
+    });
+  };
+
+  const updateCount = (actId, count) => {
+    setActivities(prev => prev.map(a => a.id === actId ? { ...a, count: parseInt(count) || 0 } : a));
+  };
+
+  const addVideoUrl = () => {
+    if (newVideoUrl.trim()) {
+      setVideoUrls([...videoUrls, newVideoUrl.trim()]);
+      setNewVideoUrl('');
+      setIsVideosOpen(true);
+    }
+  };
+
+  const removeVideoUrl = (index) => {
+    setVideoUrls(videoUrls.filter((_, i) => i !== index));
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    onSave(date, { activities, memo, condition, conditionMemo, videoUrls });
+    onClose();
+  };
+
+  const totalManualCount = activities.reduce((sum, a) => sum + a.count, 0);
+  const CurrentConditionIcon = CONDITION_LABELS[condition].icon;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      <div className="bg-slate-900 w-full max-w-md rounded-xl border border-slate-700 shadow-2xl p-6 max-h-[90vh] flex flex-col">
+        <h3 className="text-xl font-bold text-white mb-4 flex items-center gap-2 shrink-0">
+          <Edit3 size={20} className="text-yellow-500" />
+          記録入力 ({date})
+        </h3>
+        <form onSubmit={handleSubmit} className="space-y-6 flex-1 overflow-y-auto pr-2">
+          
+          {/* コンディション入力 */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-2">本日のコンディション (体調・疲労感)</label>
+            <div className="flex justify-between gap-1 bg-slate-950 p-2 rounded-lg border border-slate-800 mb-3">
+              {Object.entries(CONDITION_LABELS).map(([level, info]) => {
+                const Icon = info.icon;
+                const isSelected = parseInt(level) === condition;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    onClick={() => setCondition(parseInt(level))}
+                    className={`flex flex-col items-center gap-1 p-2 rounded-lg transition-all w-1/5 ${isSelected ? 'bg-slate-800 ring-1 ring-yellow-500' : 'hover:bg-slate-800/50'}`}
+                  >
+                    <Icon 
+                      size={24} 
+                      className={`transition-colors ${isSelected ? '' : 'text-slate-600'}`}
+                      style={{ color: isSelected ? info.color : undefined }} 
+                    />
+                    <span className={`text-[10px] ${isSelected ? 'text-white font-bold' : 'text-slate-600'}`}>{info.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            
+            {/* 身体の状態メモ（新規追加） */}
+            <input 
+              type="text" 
+              value={conditionMemo}
+              onChange={(e) => setConditionMemo(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm outline-none focus:border-yellow-500 placeholder:text-slate-600"
+              placeholder="身体の状態メモ（肘・肩の張りなど）"
+            />
+          </div>
+
+          {/* 活動内容 */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-2">メニュー選択と球数</label>
+            <div className="space-y-2">
+              {ACTIVITY_TYPES.map(act => {
+                const selected = activities.find(a => a.id === act.id);
+                return (
+                  <div key={act.id} className={`p-3 rounded border transition-colors ${selected ? 'bg-slate-800 border-yellow-600/50' : 'bg-slate-900 border-slate-700'}`}>
+                    <div className="flex items-center justify-between">
+                      <button 
+                        type="button"
+                        onClick={() => toggleActivity(act.id, act.defaultCount)}
+                        className="flex items-center gap-3 flex-1 text-left"
+                      >
+                          <div className={`w-5 h-5 rounded border flex items-center justify-center ${selected ? 'bg-yellow-600 border-yellow-600 text-white' : 'border-slate-600'}`}>
+                            {selected && <CheckSquare size={14} />}
+                          </div>
+                          <span className={`text-sm ${selected ? 'text-white font-bold' : 'text-slate-400'}`}>{act.label}</span>
+                      </button>
+                      
+                      {selected && (
+                        <div className="flex items-center gap-2">
+                          <input 
+                            type="number"
+                            value={selected.count}
+                            onChange={(e) => updateCount(act.id, e.target.value)}
+                            className="w-20 bg-slate-950 border border-slate-600 rounded px-2 py-1 text-right text-white text-sm"
+                            placeholder="0"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                          <span className="text-xs text-slate-500">球</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="text-right mt-2 text-sm text-yellow-500">
+              合計: {totalManualCount}球
+            </div>
+          </div>
+
+          {/* 動画リンク機能（アコーディオン） */}
+          <div className="border border-slate-700 rounded-lg overflow-hidden bg-slate-800/50">
+             <button 
+               type="button"
+               onClick={() => setIsVideosOpen(!isVideosOpen)}
+               className="w-full flex items-center justify-between p-3 bg-slate-800 text-slate-300 hover:text-white"
+             >
+               <span className="flex items-center gap-2 text-xs font-bold"><Video size={14} /> 動画・参考リンク ({videoUrls.length})</span>
+               {isVideosOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+             </button>
+             
+             {isVideosOpen && (
+               <div className="p-3 border-t border-slate-700 space-y-3">
+                 <div className="flex gap-2">
+                   <input 
+                     type="url" 
+                     value={newVideoUrl}
+                     onChange={(e) => setNewVideoUrl(e.target.value)}
+                     className="flex-1 bg-slate-950 border border-slate-600 rounded px-2 py-1 text-xs text-white outline-none"
+                     placeholder="https://..."
+                   />
+                   <button 
+                     type="button" 
+                     onClick={addVideoUrl}
+                     className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded text-xs"
+                   >
+                     追加
+                   </button>
+                 </div>
+                 {videoUrls.length > 0 && (
+                   <ul className="space-y-1">
+                     {videoUrls.map((url, i) => (
+                       <li key={i} className="flex items-center justify-between bg-slate-950 p-2 rounded text-xs text-blue-400">
+                         <a href={url} target="_blank" rel="noopener noreferrer" className="truncate hover:underline flex items-center gap-1">
+                           <LinkIcon size={10} /> {url}
+                         </a>
+                         <button type="button" onClick={() => removeVideoUrl(i)} className="text-slate-500 hover:text-red-500 ml-2">
+                           <X size={12} />
+                         </button>
+                       </li>
+                     ))}
+                   </ul>
+                 )}
+               </div>
+             )}
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">振り返りメモ / 課題</label>
+            <textarea 
+              value={memo}
+              onChange={e => setMemo(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded p-2 text-white h-24 focus:border-yellow-500 outline-none"
+              placeholder="今日の反省や次回の課題など..."
+            />
+          </div>
+        </form>
+        <div className="flex gap-2 pt-4 border-t border-slate-800 mt-2 shrink-0">
+          <button type="button" onClick={onClose} className="flex-1 py-2 text-slate-400 hover:text-white text-sm">キャンセル</button>
+          <button onClick={handleSubmit} className="flex-1 py-2 bg-yellow-600 hover:bg-yellow-500 text-white rounded font-bold text-sm flex items-center justify-center gap-2">
+            <Save size={16} /> 保存
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AddDateModal = ({ onClose, onAdd }) => {
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    onAdd(date);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      <div className="bg-slate-900 w-full max-w-sm rounded-xl border border-slate-700 shadow-2xl p-6">
+        <h3 className="text-lg font-bold text-white mb-4">新しい日付を追加</h3>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+             <label className="block text-xs text-slate-400 mb-1">日付</label>
+             <input 
+               type="date" 
+               value={date} 
+               onChange={(e) => setDate(e.target.value)}
+               className="w-full bg-slate-800 border border-slate-700 rounded p-2 text-white"
+             />
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2 text-slate-400 text-sm">キャンセル</button>
+            <button type="submit" className="flex-1 py-2 bg-blue-600 text-white rounded font-bold text-sm">作成</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+const WeeklyOverview = ({ weeklyData }) => {
+  const [viewMode, setViewMode] = useState('chart'); 
+  const maxTotal = Math.max(...weeklyData.map(d => d.total));
+  const yDomainMax = maxTotal > 0 ? Math.ceil(maxTotal * 1.2 / 10) * 10 : 10;
+
+  const legendPayload = [
+    { value: '計測あり', type: 'square', id: 'hasTrackman', color: '#3b82f6' },
+    { value: '手動のみ', type: 'square', id: 'manualOnly', color: '#22c55e' }
+  ];
+
+  return (
+    <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-md">
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="text-white font-bold flex items-center gap-2 text-sm">
+          <Activity size={18} className="text-yellow-500" />
+          週間投球ロード (直近7日)
+        </h3>
+        <button 
+          onClick={() => setViewMode(prev => prev === 'chart' ? 'table' : 'chart')}
+          className="bg-slate-700 hover:bg-slate-600 p-1.5 rounded text-slate-300 transition-colors"
+          title={viewMode === 'chart' ? '表形式で表示' : 'グラフ表示'}
+        >
+          {viewMode === 'chart' ? <List size={16} /> : <BarChart2 size={16} />}
+        </button>
+      </div>
+      <div className="h-48 w-full">
+        {viewMode === 'chart' ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={weeklyData} margin={{ top: 20, right: 10, left: -20, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
+              <XAxis dataKey="displayDate" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} domain={[0, yDomainMax]} />
+              <Tooltip 
+                cursor={{ fill: '#334155', opacity: 0.4 }}
+                content={({ active, payload }) => {
+                  if (active && payload && payload.length) {
+                    const d = payload[0].payload;
+                    return (
+                      <div className="bg-slate-900 border border-slate-600 p-2 rounded text-xs text-white">
+                        <p className="font-bold mb-1">{d.fullDate}</p>
+                        <p>合計: {d.total}球</p>
+                        <div className="mt-1 pt-1 border-t border-slate-700">
+                           {d.details.length > 0 ? d.details.map((det, i) => (
+                             <div key={i} className="flex justify-between text-[10px] text-slate-400 gap-4">
+                               <span>{det.label}</span>
+                               <span>{det.count}</span>
+                             </div>
+                           )) : <span className="text-[10px] text-slate-500">記録なし</span>}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return null;
+                }}
+              />
+              <Legend payload={legendPayload} wrapperStyle={{ fontSize: '10px', paddingTop: '10px' }} />
+              <Bar dataKey="total" radius={[4, 4, 0, 0]} barSize={20}>
+                {weeklyData.map((entry, index) => (
+                  <Cell key={`cell-${index}`} fill={entry.total > 0 ? (entry.hasTrackman ? '#3b82f6' : '#22c55e') : '#334155'} />
+                ))}
+                <LabelList dataKey="total" position="top" fill="white" fontSize={10} formatter={(value) => value > 0 ? value : ''} />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        ) : (
+          <div className="overflow-y-auto h-full pr-1">
+            <table className="w-full text-xs text-left text-slate-300">
+              <thead className="bg-slate-700/50 text-slate-400 sticky top-0">
+                <tr>
+                  <th className="p-2 font-normal">日付</th>
+                  <th className="p-2 font-normal text-right">合計</th>
+                  <th className="p-2 font-normal">内訳</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...weeklyData].reverse().map((d) => (
+                  <tr key={d.fullDate} className="border-b border-slate-700/50">
+                    <td className="p-2 font-mono">{d.displayDate}</td>
+                    <td className="p-2 text-right font-bold text-white">{d.total > 0 ? d.total : '-'}</td>
+                    <td className="p-2 text-[10px] text-slate-400">
+                      {d.details.length > 0 ? (
+                        d.details.map((det, i) => (
+                          <span key={i} className="inline-block mr-2">
+                            {det.label}:{det.count}
+                          </span>
+                        ))
+                      ) : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// メインアプリ
+export default function App() {
+  const [allPitches, setAllPitches] = useState([]);
+  const [dailyNotes, setDailyNotes] = useState({}); 
+  const [selectedDate, setSelectedDate] = useState('ALL');
+  const [selectedPitchType, setSelectedPitchType] = useState('ALL');
+  const [selectedPitch, setSelectedPitch] = useState(null); 
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isLogModalOpen, setIsLogModalOpen] = useState(false);
+  const [isAddDateModalOpen, setIsAddDateModalOpen] = useState(false);
+  const [showHelp, setShowHelp] = useState(null); 
+  const [lastCopiedReport, setLastCopiedReport] = useState(null);
+  const [isReportMode, setIsReportMode] = useState(false); 
+  const [pitcherHand, setPitcherHand] = useState('R'); // 'R' or 'L'
+  const [sortOrder, setSortOrder] = useState('desc'); // 'desc' or 'asc'
+  
+  // モーダル管理ステート { type: 'confirm' | 'alert', title, message, onConfirm }
+  const [modalConfig, setModalConfig] = useState(null);
+
+  // ユーザー情報
+  const [userProfile, setUserProfile] = useState(null); // { name, grade, logo, targetVelo, targetSpin }
+  const [showProfileEdit, setShowProfileEdit] = useState(false); // プロフィール編集画面表示
+
+  // モーダルヘルパー関数
+  const openConfirm = (title, message, onConfirm) => {
+    setModalConfig({ type: 'confirm', title, message, onConfirm });
+  };
+  const openAlert = (title, message) => {
+    setModalConfig({ type: 'alert', title, message });
+  };
+  const closeModal = () => setModalConfig(null);
+
+  useEffect(() => {
+    loadSampleData();
+  }, []);
+
+  const handleFileUpload = (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const text = e.target.result;
+      const newPitches = parseCSV(text);
+      if (newPitches.length > 0) {
+        setAllPitches(prev => [...prev, ...newPitches]);
+        openAlert('成功', `${newPitches.length}球のデータを読み込みました！`);
+        setSelectedDate('ALL');
+      } else {
+        openAlert('エラー', '有効なデータが見つかりませんでした。');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const loadSampleData = () => {
+    const { pitches, notes } = generateMockData();
+    setAllPitches(pitches);
+    setDailyNotes(notes);
+    setSelectedDate('ALL');
+  };
+
+  const clearData = () => {
+    const confirmMessage = 
+      "この操作を行うと、以下のデータが完全に削除され、復元することはできません。\n" +
+      "・読み込んだ全てのCSVデータ\n" +
+      "・記録した日誌やメモ\n" +
+      "・選手プロフィール情報（名前・学年）\n\n" +
+      "本当に実行してよろしいですか？";
+
+    openConfirm(
+      '【警告】データリセット',
+      confirmMessage,
+      () => {
+        setAllPitches([]);
+        setDailyNotes({});
+        setSelectedDate('ALL');
+        setUserProfile(null);
+        closeModal();
+      }
+    );
+  };
+
+  const handleDeleteDateLog = () => {
+    if (selectedDate === 'ALL') return;
+    
+    const confirmMessage = `・入力した日誌データ\n・この日のトラックマン計測データ\n\nこれらは元に戻せません。削除しますか？`;
+    
+    openConfirm(
+      `${selectedDate} の削除`,
+      confirmMessage,
+      () => {
+        // 日誌削除
+        setDailyNotes(prev => {
+          const next = { ...prev };
+          delete next[selectedDate];
+          return next;
+        });
+
+        // 計測データ削除
+        setAllPitches(prev => prev.filter(p => p.date !== selectedDate));
+
+        // ダッシュボードへ戻る
+        setSelectedDate('ALL');
+        closeModal();
+        openAlert('削除完了', `${selectedDate} のデータを削除しました。`);
+      }
+    );
+  };
+
+  const downloadSampleCSV = () => {
+    const headers = "日付,球種,球速,回転数,回転効率,縦変化,横変化,Tilt,エクステンション,リリース高さ";
+    const sampleRow = "2025-12-13,Fastball,145.5,2300,98.5,45.2,12.5,12:45,1.95,1.80";
+    const csvContent = "data:text/csv;charset=utf-8," + headers + "\n" + sampleRow;
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", "pitch_lab_sample.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const exportData = () => {
+    const data = {
+      userProfile,
+      pitches: allPitches,
+      notes: dailyNotes,
+      exportedAt: new Date().toISOString()
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitching_data_${userProfile?.name || 'unknown'}_${new Date().toISOString().split('T')[0]}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAddDate = (date) => {
+    if (!dailyNotes[date] && !allPitches.some(p => p.date === date)) {
+       setDailyNotes(prev => ({ ...prev, [date]: { activities: [], memo: '', condition: 3 } }));
+    }
+    setSelectedDate(date);
+    if(window.innerWidth < 768) setIsSidebarOpen(false);
+  };
+
+  const dateList = useMemo(() => {
+    const pitchDates = allPitches.map(p => p.date);
+    const noteDates = Object.keys(dailyNotes);
+    const uniqueDates = [...new Set([...pitchDates, ...noteDates])];
+    return uniqueDates.sort().reverse();
+  }, [allPitches, dailyNotes]);
+
+  const filteredPitches = useMemo(() => {
+    let filtered = allPitches.filter(p => {
+      const matchDate = selectedDate === 'ALL' || p.date === selectedDate;
+      const matchType = selectedPitchType === 'ALL' || p.type === selectedPitchType;
+      return matchDate && matchType;
+    });
+
+    // 日付ソート
+    return filtered.sort((a, b) => {
+      const dateA = new Date(a.date);
+      const dateB = new Date(b.date);
+      if (sortOrder === 'desc') {
+        return dateB - dateA;
+      } else {
+        return dateA - dateB;
+      }
+    });
+  }, [allPitches, selectedDate, selectedPitchType, sortOrder]);
+
+  // 平均値計算ロジック修正: 「全球種」選択時は「ストレート」のみの平均を表示
+  const stats = useMemo(() => {
+    if (filteredPitches.length === 0 && selectedPitchType !== 'ALL') return null;
+
+    let targetPitches = filteredPitches;
+    let labelSuffix = selectedPitchType === 'ALL' ? '(FB)' : `(${selectedPitchType})`;
+
+    // 全球種選択時は、平均計算の母集団をストレート(Fastball, FB, 4-Seam)に限定
+    if (selectedPitchType === 'ALL') {
+      targetPitches = filteredPitches.filter(p => ['Fastball', 'FB', '4-Seam'].includes(p.type));
+    }
+
+    if (targetPitches.length === 0) {
+      return { avgVelo: '-', maxVelo: '-', avgIVB: '-', avgSpin: '-', count: filteredPitches.length, labelSuffix };
+    }
+
+    const avgVelo = (targetPitches.reduce((acc, c) => acc + c.velo, 0) / targetPitches.length).toFixed(1);
+    const maxVelo = Math.max(...targetPitches.map(p => p.velo)).toFixed(1);
+    const avgIVB = (targetPitches.reduce((acc, c) => acc + c.ivb, 0) / targetPitches.length).toFixed(1);
+    const avgSpin = Math.round(targetPitches.reduce((acc, c) => acc + c.spin, 0) / targetPitches.length);
+      
+    // カウントはフィルタリングされた全データの数を表示（Allなら全投球数）
+    return { avgVelo, maxVelo, avgIVB, avgSpin, count: filteredPitches.length, labelSuffix };
+  }, [filteredPitches, selectedPitchType]);
+
+  const weeklyData = useMemo(() => {
+    const today = new Date();
+    const result = [];
+    for(let i=6; i>=0; i--) {
+      const d = new Date(today);
+      d.setDate(d.getDate() - i);
+      const dateStr = d.toISOString().split('T')[0];
+      const trackmanCount = allPitches.filter(p => p.date === dateStr).length;
+      const note = dailyNotes[dateStr];
+      const activities = note?.activities || [];
+      const manualTotal = activities.reduce((sum, a) => sum + a.count, 0);
+      const details = [];
+      if (trackmanCount > 0) details.push({ label: '計測', count: trackmanCount });
+      activities.forEach(a => {
+        if(a.count > 0) details.push({ label: ACTIVITY_TYPES.find(t=>t.id===a.id)?.label, count: a.count });
+      });
+      result.push({
+        displayDate: `${d.getMonth()+1}/${d.getDate()}`,
+        fullDate: dateStr,
+        trackman: trackmanCount,
+        manual: manualTotal,
+        total: trackmanCount + manualTotal,
+        hasTrackman: trackmanCount > 0,
+        details: details
+      });
+    }
+    return result;
+  }, [allPitches, dailyNotes]);
+
+  // シンプルな手動コピー用モーダルを表示する処理
+  const showReportModal = () => {
+    let reportText = `【週間投球レポート】\n`;
+    reportText += `選手名: ${userProfile?.name} (${userProfile?.grade}年)\n`;
+    reportText += `作成日: ${new Date().toLocaleDateString()}\n\n`;
+    const totalPitches = weeklyData.reduce((acc, d) => acc + d.total, 0);
+    reportText += `総投球数 (直近7日): ${totalPitches}球\n\n[日別詳細]\n`;
+    [...weeklyData].reverse().forEach(d => {
+      if (d.total > 0) {
+        const note = dailyNotes[d.fullDate];
+        const cond = note?.condition ? CONDITION_LABELS[note.condition].label : '-';
+        reportText += `■ ${d.fullDate}: ${d.total}球 (体調:${cond})\n`;
+        const detailsStr = d.details.map(det => `${det.label}:${det.count}`).join(', ');
+        if (detailsStr) reportText += `  内訳: ${detailsStr}\n`;
+        if (note?.conditionMemo) reportText += `  身体状態: ${note.conditionMemo}\n`;
+        if (note?.memo) reportText += `  メモ: ${note.memo}\n`;
+        if (note?.videoUrls?.length > 0) reportText += `  動画: ${note.videoUrls.length}件\n`;
+        reportText += '\n';
+      }
+    });
+
+    setLastCopiedReport(reportText); // これでモーダルが開く
+  };
+
+  const currentNote = selectedDate !== 'ALL' ? dailyNotes[selectedDate] : null;
+  const CurrentConditionIcon = currentNote?.condition ? CONDITION_LABELS[currentNote.condition].icon : null;
+  const currentConditionColor = currentNote?.condition ? CONDITION_LABELS[currentNote.condition].color : '#94a3b8';
+
+  // 利き腕ラベルロジック (右投げ: 左=Slider, 右=Shoot / 左投げ: 左=Shoot, 右=Slider)
+  // RechartsのX軸は左がマイナス、右がプラス
+  const labelLeft = pitcherHand === 'R' ? 'スライダー' : 'シュート';
+  const labelRight = pitcherHand === 'R' ? 'シュート' : 'スライダー';
+
+  return (
+    <div className="flex h-screen bg-[#0f172a] text-slate-200 font-sans overflow-hidden relative">
+      
+      {/* ユーザー未登録時 または 編集時に表示 */}
+      {(!userProfile || showProfileEdit) && (
+        <WelcomeScreen 
+          initialData={userProfile}
+          onStart={(data) => {
+            setUserProfile(data);
+            setShowProfileEdit(false);
+          }}
+        />
+      )}
+
+      {/* モーダル表示 */}
+      {modalConfig && modalConfig.type === 'confirm' && (
+        <ConfirmModal 
+          title={modalConfig.title} 
+          message={modalConfig.message} 
+          onConfirm={modalConfig.onConfirm} 
+          onCancel={closeModal} 
+        />
+      )}
+      {modalConfig && modalConfig.type === 'alert' && (
+        <AlertModal 
+          title={modalConfig.title} 
+          message={modalConfig.message} 
+          onClose={closeModal} 
+        />
+      )}
+
+      {/* 画面キャプチャ用レポートモード */}
+      {isReportMode && (
+        <div className="absolute inset-0 z-50 bg-[#0f172a] overflow-y-auto p-6">
+          <div className="max-w-4xl mx-auto bg-slate-900 border border-slate-700 p-8 rounded-xl shadow-2xl">
+            <div className="flex justify-between items-center mb-8 border-b border-slate-700 pb-4">
+              <div>
+                <h1 className="text-3xl font-bold text-white flex items-center gap-2">
+                  JOBU UNIV. Pitch Lab
+                </h1>
+                <p className="text-slate-400 mt-1">
+                  選手: <span className="text-white font-bold">{userProfile?.name}</span> ({userProfile?.grade}年) | 作成日: {new Date().toLocaleDateString()}
+                </p>
+              </div>
+              <button 
+                onClick={() => setIsReportMode(false)}
+                className="bg-slate-800 hover:bg-slate-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 border border-slate-600 no-print"
+              >
+                <ArrowLeft size={16} /> 戻る
+              </button>
+            </div>
+
+            <div className="space-y-8">
+              {/* 週間サマリー (縦積みレイアウトに変更) */}
+              <section className="space-y-4">
+                <h2 className="text-xl font-bold text-white border-l-4 border-yellow-500 pl-3">週間サマリー</h2>
+                {/* 総投球数 */}
+                <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 text-center">
+                  <div className="text-slate-400 text-sm font-bold uppercase mb-2">総投球数 (7日間)</div>
+                  <div className="text-5xl font-black text-white">
+                    {weeklyData.reduce((acc, d) => acc + d.total, 0)} <span className="text-lg font-normal text-slate-400">球</span>
+                  </div>
+                </div>
+                {/* グラフ */}
+                <WeeklyOverview weeklyData={weeklyData} />
+              </section>
+
+              <section>
+                <h2 className="text-xl font-bold text-white mb-4 border-l-4 border-yellow-500 pl-3">日別詳細</h2>
+                <div className="space-y-4">
+                  {[...weeklyData].reverse().filter(d => d.total > 0).map((d) => {
+                    const note = dailyNotes[d.fullDate];
+                    const CondIcon = note?.condition ? CONDITION_LABELS[note.condition].icon : null;
+                    return (
+                      <div key={d.fullDate} className="bg-slate-800 p-4 rounded-xl border border-slate-700">
+                        <div className="flex justify-between items-start mb-2">
+                          <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                            {d.fullDate}
+                            {CondIcon && <CondIcon size={18} style={{ color: CONDITION_LABELS[note.condition].color }} />}
+                          </h3>
+                          <span className="bg-yellow-600 text-white px-3 py-1 rounded-full text-sm font-bold">{d.total}球</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2 mb-3">
+                          {d.details.map((det, i) => (
+                            <span key={i} className="text-xs bg-slate-700 text-slate-300 px-2 py-1 rounded border border-slate-600">
+                              {det.label}: {det.count}
+                            </span>
+                          ))}
+                        </div>
+                        {note?.conditionMemo && (
+                           <div className="mb-2 text-xs text-orange-400 border-l-2 border-orange-500 pl-2">
+                             {note.conditionMemo}
+                           </div>
+                        )}
+                        {note?.memo && (
+                          <div className="bg-slate-900/50 p-3 rounded text-sm text-slate-300 border border-slate-700/50">
+                            {note.memo}
+                          </div>
+                        )}
+                        {note?.videoUrls?.length > 0 && (
+                          <div className="mt-2 text-xs text-blue-400 flex items-center gap-1">
+                             <Video size={12} /> 動画リンク: {note.videoUrls.length}件
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {[...weeklyData].every(d => d.total === 0) && (
+                    <p className="text-slate-500 text-center py-4">この期間の記録はありません。</p>
+                  )}
+                </div>
+              </section>
+            </div>
+            
+            <div className="mt-8 text-center text-slate-500 text-sm no-print">
+              この画面をスクリーンショットしてコーチに送付してください。
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedPitch && <TrackmanView pitch={selectedPitch} onClose={() => setSelectedPitch(null)} pitcherHand={pitcherHand} />}
+      
+      {isLogModalOpen && selectedDate !== 'ALL' && (
+        <DailyLogModal 
+          date={selectedDate} 
+          initialData={dailyNotes[selectedDate]} 
+          onSave={(date, data) => setDailyNotes(prev => ({ ...prev, [date]: data }))}
+          onClose={() => setIsLogModalOpen(false)} 
+        />
+      )}
+
+      {isAddDateModalOpen && <AddDateModal onClose={() => setIsAddDateModalOpen(false)} onAdd={handleAddDate} />}
+
+      {/* 手動コピー用モーダル */}
+      {lastCopiedReport && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setLastCopiedReport(null)}>
+          <div className="bg-slate-900 border border-yellow-500/50 p-6 rounded-xl max-w-md w-full shadow-2xl relative" onClick={e => e.stopPropagation()}>
+            <h3 className="text-yellow-500 font-bold mb-3 flex items-center gap-2">
+              <Clipboard size={18} /> コピー用テキスト
+            </h3>
+            <p className="text-xs text-slate-400 mb-2">下のテキストをタップして全選択し、コピーしてください。</p>
+            <textarea 
+              readOnly 
+              className="w-full h-48 bg-slate-950 p-3 text-xs text-slate-300 rounded border border-slate-700 font-mono outline-none focus:border-yellow-500"
+              value={lastCopiedReport}
+              onClick={(e) => e.target.select()} // タップで全選択
+            />
+            <div className="mt-4 text-right">
+              <button onClick={() => setLastCopiedReport(null)} className="px-6 py-2 bg-slate-700 text-white rounded text-sm hover:bg-slate-600">閉じる</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showHelp === 'MOVEMENT' && (
+        <ChartInfoModal 
+          title="変化量プロットの見方" 
+          content={
+            <>
+              <p>ボールの「回転による変化量」を表します。</p>
+              <ul className="list-disc pl-4 space-y-1 text-slate-400">
+                <li><strong className="text-white">上方向（ホップ）:</strong> ストレート系の威力指標。数値が高いほど落差が少なく、打者がボールの下を振りやすくなります。</li>
+                <li><strong className="text-white">左右:</strong> 変化球の曲がり幅を確認します。（投球腕設定に合わせて表示が変わります）</li>
+              </ul>
+            </>
+          }
+          onClose={() => setShowHelp(null)} 
+        />
+      )}
+      {showHelp === 'QUALITY' && (
+        <ChartInfoModal 
+          title="球質（球速 x 回転数）について" 
+          content={
+            <>
+              <p>球速と回転数の分布図です。球種ごとに特性が異なります。</p>
+              <ul className="list-disc pl-4 space-y-1 text-slate-400">
+                <li><strong className="text-white">ストレート (FB):</strong> 右上（高速・高回転）にあるほど、一般的に空振りを奪いやすい「強い球」とされます。</li>
+                <li><strong className="text-white">スライダー (SL):</strong> ストレートより球速は落ちますが、回転数が高くなる傾向があります（左上〜中央上寄り）。</li>
+                <li><strong className="text-white">落ちる球:</strong> 回転数が少ない（下寄り）方が不規則に変化しやすくなります。</li>
+              </ul>
+            </>
+          }
+          onClose={() => setShowHelp(null)} 
+        />
+      )}
+
+      {isSidebarOpen && <div className="fixed inset-0 bg-black/50 z-30 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
+
+      <div className={`fixed inset-y-0 left-0 z-40 w-64 bg-slate-900 border-r border-slate-700 flex flex-col transition-transform duration-300 md:translate-x-0 md:static ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+        <div className="p-4 border-b border-slate-700 flex flex-col bg-[#0b1120]">
+          <div className="flex justify-between items-center mb-4">
+            <h1 className="text-lg font-bold text-white flex items-center gap-2">
+              JOBU UNIV. Pitch Lab
+            </h1>
+            <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-1 text-slate-400 hover:text-white"><X size={20} /></button>
+          </div>
+          {/* ユーザープロフィール表示エリア（クリックで編集） */}
+          <button 
+            onClick={() => setShowProfileEdit(true)}
+            className="flex items-center gap-3 bg-slate-800 p-3 rounded-lg border border-slate-700 hover:bg-slate-700 transition-colors w-full text-left"
+          >
+            <div className="w-10 h-10 bg-slate-600 rounded-full flex items-center justify-center text-slate-300 overflow-hidden">
+               {userProfile?.logo ? (
+                 <img src={userProfile.logo} alt="Logo" className="w-full h-full object-cover" />
+               ) : (
+                 <User size={20} />
+               )}
+            </div>
+            <div>
+              <div className="text-white font-bold text-sm">{userProfile?.name || 'ゲスト'}</div>
+              <div className="text-xs text-slate-400">{userProfile?.grade ? `${userProfile.grade}年` : '未設定'}</div>
+            </div>
+            <Settings size={14} className="ml-auto text-slate-500" />
+          </button>
+        </div>
+        <div className="p-4 space-y-4 overflow-y-auto flex-grow bg-[#0f172a]">
+          <div className="bg-slate-800 p-4 rounded-lg border border-slate-700 border-dashed text-center hover:border-yellow-500/50 transition-colors">
+            <label className="cursor-pointer block">
+              <Upload className="w-8 h-8 mx-auto text-yellow-500 mb-2" />
+              <span className="text-xs text-slate-300 block mb-2">CSVをアップロード</span>
+              <input type="file" accept=".csv" onChange={handleFileUpload} className="hidden" />
+            </label>
+            <div className="flex justify-between items-center mt-2">
+              <button onClick={loadSampleData} className="text-[10px] text-blue-400 hover:text-blue-300 underline">サンプルデータ</button>
+              <button onClick={downloadSampleCSV} className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-white transition-colors">
+                <FileSpreadsheet size={12} /> CSV雛形DL
+              </button>
+            </div>
+          </div>
+          <div>
+            <div className="flex justify-between items-center mb-2">
+               <h2 className="text-xs font-bold text-yellow-500 uppercase flex items-center gap-1"><Calendar size={12} /> 日付選択</h2>
+               <button onClick={() => setIsAddDateModalOpen(true)} className="text-xs flex items-center gap-1 text-blue-400 hover:text-blue-300">
+                 <Plus size={12} /> 追加
+               </button>
+            </div>
+            <div className="space-y-1">
+              <button 
+                onClick={() => { setSelectedDate('ALL'); if(window.innerWidth < 768) setIsSidebarOpen(false); }} 
+                className={`w-full text-left px-3 py-2 rounded text-sm flex justify-between items-center transition-all ${selectedDate === 'ALL' ? 'bg-yellow-600 text-white font-bold' : 'hover:bg-slate-800 text-slate-300'}`}
+              >
+                <span>ダッシュボード (全期間)</span>
+              </button>
+              {dateList.map(date => {
+                const note = dailyNotes[date];
+                const hasData = allPitches.some(p => p.date === date);
+                const acts = note?.activities || [];
+                const mainAct = acts.length > 0 ? (acts.length > 1 ? `${acts[0].id}他` : ACTIVITY_TYPES.find(a=>a.id===acts[0].id)?.label) : '未記録';
+
+                return (
+                  <button 
+                    key={date} 
+                    onClick={() => { setSelectedDate(date); if(window.innerWidth < 768) setIsSidebarOpen(false); }}
+                    className={`w-full text-left px-3 py-2 rounded text-sm flex justify-between items-center transition-all ${selectedDate === date ? 'bg-yellow-600 text-white font-bold' : 'hover:bg-slate-800 text-slate-300'}`}
+                  >
+                    <div className="flex flex-col">
+                      <span>{date}</span>
+                      <span className="text-[10px] opacity-70">
+                         {hasData ? '計測データ有' : mainAct}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                       {note?.condition && (
+                          <div className="w-2 h-2 rounded-full" style={{ backgroundColor: CONDITION_LABELS[note.condition].color }} />
+                       )}
+                       {hasData && <div className="w-2 h-2 rounded-full bg-blue-500" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-700 bg-[#0b1120]">
+          {/* データエクスポートボタン追加 */}
+          <button onClick={exportData} className="flex items-center gap-2 text-xs text-blue-400 hover:text-blue-300 w-full justify-center p-2 mb-2">
+            <Download size={14} /> データ書き出し (JSON)
+          </button>
+          <button onClick={clearData} className="flex items-center gap-2 text-xs text-red-400 hover:text-red-300 w-full justify-center p-2"><Trash2 size={14} /> データリセット</button>
+        </div>
+      </div>
+
+      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+        <header className="h-16 bg-[#0b1120] border-b border-slate-700 flex items-center justify-between px-4 shrink-0 shadow-md">
+          <div className="flex items-center gap-3">
+             <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-2 -ml-2 text-slate-400 hover:text-white"><Menu size={24} /></button>
+             <div className="hidden md:block text-white font-bold text-lg">{selectedDate === 'ALL' ? 'ダッシュボード' : `${selectedDate} の記録`}</div>
+          </div>
+          <div className="flex items-center gap-4">
+            
+            {/* 投球腕切り替えスイッチ */}
+            <div className="flex items-center bg-slate-800 rounded p-1 border border-slate-600">
+              <button 
+                onClick={() => setPitcherHand('R')}
+                className={`px-2 py-0.5 text-xs rounded font-bold transition-colors ${pitcherHand === 'R' ? 'bg-yellow-600 text-white' : 'text-slate-400 hover:text-white'}`}
+              >
+                右投
+              </button>
+              <button 
+                onClick={() => setPitcherHand('L')}
+                className={`px-2 py-0.5 text-xs rounded font-bold transition-colors ${pitcherHand === 'L' ? 'bg-yellow-600 text-white' : 'text-slate-400 hover:text-white'}`}
+              >
+                左投
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              {selectedDate === 'ALL' ? (
+                <>
+                  <button onClick={() => setIsReportMode(true)} className="flex items-center gap-1 bg-yellow-600 hover:bg-yellow-500 text-white px-3 py-1.5 rounded text-xs font-bold transition-colors shadow-lg shadow-yellow-900/20">
+                    <Monitor size={14} /> レポート
+                  </button>
+                  <button onClick={showReportModal} className="flex items-center gap-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white px-3 py-1.5 rounded text-xs font-bold transition-colors">
+                    <Copy size={14} /> レポート作成
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button onClick={handleDeleteDateLog} className="flex items-center gap-1 bg-red-600/10 hover:bg-red-600 hover:text-white border border-red-600/50 text-red-500 px-3 py-1.5 rounded text-xs font-bold transition-colors mr-2">
+                    <Trash2 size={14} /> 削除
+                  </button>
+                  <button onClick={() => setIsLogModalOpen(true)} className="flex items-center gap-1 bg-yellow-600 hover:bg-yellow-500 text-white px-3 py-1.5 rounded text-xs font-bold transition-colors">
+                    <Edit3 size={14} /> {currentNote ? '記録を修正' : '日誌を書く'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto p-4 md:p-8 bg-[#0f172a]">
+          <div className="max-w-6xl mx-auto space-y-6 pb-10">
+
+            {/* DashBoard View (ALL Selected) */}
+            {selectedDate === 'ALL' && (
+               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                 <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-md flex flex-col justify-center items-center text-slate-400 text-sm">
+                    <Database size={32} className="mb-2 opacity-50" />
+                    <div className="text-xl text-white font-bold mb-1">直近7日間の総投球数: <span className="text-3xl text-yellow-500">{weeklyData.reduce((acc, c) => acc + c.total, 0)}</span> 球</div>
+                    <p className="text-xs mt-1 text-center">左メニューから日付を選択して詳細を記録するか、<br/>右上のボタンでレポートを作成してください。</p>
+                 </div>
+                 <WeeklyOverview weeklyData={weeklyData} />
+               </div>
+            )}
+
+            {/* Day View Info Panel */}
+            {selectedDate !== 'ALL' && (
+              <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 shadow-md flex flex-col md:flex-row gap-4 justify-between items-start">
+                  <div>
+                    <h2 className="text-white font-bold flex items-center gap-2 text-lg">
+                      <Clipboard className="text-yellow-500" />
+                      記録サマリー
+                    </h2>
+                    <div className="mt-2 text-sm text-slate-300 space-y-1">
+                      <div>総投球数: <span className="text-xl font-bold text-white">{(currentNote?.activities?.reduce((s,a)=>s+a.count,0) || 0) + filteredPitches.length}</span> 球</div>
+                      <div className="text-xs text-slate-400 flex items-center gap-2 mt-1">
+                        トラックマン計測: {filteredPitches.length}球
+                        {CurrentConditionIcon && (
+                          <span className="flex items-center gap-1 ml-2 border-l border-slate-600 pl-2">
+                             体調: <CurrentConditionIcon size={14} style={{ color: currentConditionColor }} />
+                             <span style={{ color: currentConditionColor }}>{CONDITION_LABELS[currentNote.condition].label}</span>
+                          </span>
+                        )}
+                      </div>
+                      {currentNote?.activities?.map((act, i) => (
+                          <div key={i} className="text-xs text-slate-400">
+                           {ACTIVITY_TYPES.find(t => t.id === act.id)?.label}: {act.count}球
+                          </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex-1 w-full bg-[#0b1120] p-3 rounded border border-slate-700 min-h-[100px]">
+                      <div className="flex items-center justify-between mb-1">
+                         <div className="text-xs text-slate-500 font-bold uppercase">Memo / Reflection</div>
+                         {/* 身体の状態メモを表示 */}
+                         {currentNote?.conditionMemo && (
+                           <div className="text-xs text-orange-400 border border-orange-500/50 px-2 py-0.5 rounded bg-orange-900/20">
+                              {currentNote.conditionMemo}
+                           </div>
+                         )}
+                      </div>
+                      
+                      <p className="text-sm text-slate-200 whitespace-pre-wrap">
+                        {currentNote?.memo || '（メモなし）'}
+                      </p>
+
+                      {/* 動画リンク表示 */}
+                      {currentNote?.videoUrls?.length > 0 && (
+                        <div className="mt-3 pt-2 border-t border-slate-700">
+                          <div className="text-xs text-blue-400 font-bold mb-1 flex items-center gap-1">
+                            <Video size={12} /> 参考動画
+                          </div>
+                          <ul className="space-y-1">
+                            {currentNote.videoUrls.map((url, idx) => (
+                              <li key={idx}>
+                                <a href={url} target="_blank" rel="noopener noreferrer" className="text-xs text-slate-400 hover:text-white hover:underline flex items-center gap-1 truncate">
+                                  <LinkIcon size={10} /> {url}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                  </div>
+              </div>
+            )}
+
+            {/* Trackman Data Section - 常に表示エリアを確保し、データがない場合は0を表示 */}
+            <>
+              {/* フィルタリングメニュー */}
+              <div className="flex justify-end mb-4">
+                  <select 
+                  className="bg-slate-800 text-white text-xs md:text-sm border border-slate-700 rounded px-2 py-1 outline-none" 
+                  value={selectedPitchType} 
+                  onChange={(e) => setSelectedPitchType(e.target.value)}
+                >
+                  <option value="ALL">全球種</option>
+                  <option value="Fastball">ストレート (FB)</option>
+                  <option value="Slider">スライダー (SL)</option>
+                  <option value="Curveball">カーブ (CB)</option>
+                  <option value="ChangeUp">チェンジアップ (CH)</option>
+                  <option value="Splitter">スプリット (FS)</option>
+                  <option value="Forkball">フォーク (FO)</option>
+                  <option value="Cutter">カットボール (CT)</option>
+                  <option value="Shoot">シュート (SH)</option>
+                  <option value="Sinker">シンカー (SI)</option>
+                  <option value="Screwball">スクリュー (SC)</option>
+                  <option value="2-Seam">ツーシーム (2S)</option>
+                </select>
+              </div>
+
+              {/* Stats Cards (常に表示) */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
+                <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 shadow-md">
+                  <div className="text-yellow-500 text-[10px] font-bold uppercase">平均球速 {stats?.labelSuffix}</div>
+                  <div className="text-xl font-bold text-white">{stats?.avgVelo || '-'} <span className="text-xs text-slate-400">km/h</span></div>
+                </div>
+                <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 shadow-md">
+                  <div className="text-yellow-500 text-[10px] font-bold uppercase">平均回転数 {stats?.labelSuffix}</div>
+                  <div className="text-xl font-bold text-white">{stats?.avgSpin || '-'} <span className="text-xs text-slate-400">rpm</span></div>
+                </div>
+                <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 shadow-md">
+                  <div className="text-yellow-500 text-[10px] font-bold uppercase">平均ホップ (IVB)</div>
+                  <div className="text-xl font-bold text-white">{stats?.avgIVB || '-'} <span className="text-xs text-slate-400">cm</span></div>
+                </div>
+                <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 shadow-md">
+                  <div className="text-yellow-500 text-[10px] font-bold uppercase">計測球数 {stats?.labelSuffix}</div>
+                  <div className="text-xl font-bold text-white">{stats?.count || 0} <span className="text-xs text-slate-400">球</span></div>
+                </div>
+              </div>
+
+              {/* Charts & Table (データがある場合のみ中身を表示、なければメッセージ) */}
+              {filteredPitches.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Movement Chart */}
+                    <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 h-80 shadow-md flex flex-col relative">
+                      <div className="flex justify-between items-center mb-2">
+                        <h3 className="text-white font-bold flex items-center gap-2 text-sm">
+                          <Target size={18} className="text-blue-400" /> 変化量 (捕手視点)
+                        </h3>
+                        <button onClick={() => setShowHelp('MOVEMENT')} className="text-slate-400 hover:text-white"><HelpCircle size={16} /></button>
+                      </div>
+                      <div className="flex-grow">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 10 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                            <XAxis type="number" dataKey="hb" unit="cm" stroke="#94a3b8" domain={[-60, 60]} />
+                            <YAxis type="number" dataKey="ivb" unit="cm" stroke="#94a3b8" domain={[-40, 60]} width={40} />
+                            {/* 視覚的ガイドラベル */}
+                            <ReferenceLine y={0} stroke="#64748b" />
+                            <ReferenceLine x={0} stroke="#64748b" />
+                            <Tooltip cursor={{ strokeDasharray: '3 3' }} content={<></>} />
+                            <Scatter name="Pitches" data={filteredPitches} onClick={(e) => { const p = e.payload || e; if (p) setSelectedPitch(p); }}>
+                              {filteredPitches.map((entry, index) => (
+                                <Cell key={`cell-${index}`} fill={getPitchColor(entry.type)} strokeWidth={1} stroke="#fff" />
+                              ))}
+                            </Scatter>
+                          </ScatterChart>
+                        </ResponsiveContainer>
+                        {/* チャート内ラベル */}
+                        <div className="absolute top-1/2 left-12 text-[10px] text-slate-500 font-bold -translate-y-1/2 pointer-events-none">← {labelLeft}</div>
+                        <div className="absolute top-1/2 right-4 text-[10px] text-slate-500 font-bold -translate-y-1/2 pointer-events-none">{labelRight} →</div>
+                        <div className="absolute top-12 left-1/2 text-[10px] text-slate-500 font-bold -translate-x-1/2 pointer-events-none">ホップ (UP)</div>
+                        <div className="absolute bottom-8 left-1/2 text-[10px] text-slate-500 font-bold -translate-x-1/2 pointer-events-none">沈む (DOWN)</div>
+                      </div>
+                    </div>
+
+                    {/* Velo x Spin Chart */}
+                    <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 h-80 shadow-md flex flex-col">
+                      <div className="flex justify-between items-center mb-2">
+                        <h3 className="text-white font-bold flex items-center gap-2 text-sm">
+                          <Activity size={18} className="text-blue-400" /> 球質 (球速 x 回転数)
+                        </h3>
+                        <button onClick={() => setShowHelp('QUALITY')} className="text-slate-400 hover:text-white"><HelpCircle size={16} /></button>
+                      </div>
+                      <div className="flex-grow">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                            <XAxis 
+                              dataKey="velo" 
+                              unit="km/h" 
+                              domain={['auto', 'auto']} 
+                              stroke="#94a3b8" 
+                              tickFormatter={(val) => val.toFixed(1)} 
+                            />
+                            <YAxis 
+                              dataKey="spin" 
+                              unit="rpm" 
+                              domain={['auto', 'auto']} 
+                              stroke="#94a3b8" 
+                              width={60} 
+                            />
+                            
+                            {/* ターゲットライン (目標値がある場合のみ) */}
+                            {userProfile?.targetVelo && (
+                              <ReferenceLine x={userProfile.targetVelo} stroke="#ef4444" strokeDasharray="3 3" label={{ position: 'top', value: '目標球速', fill: '#ef4444', fontSize: 10 }} />
+                            )}
+                            {userProfile?.targetSpin && (
+                              <ReferenceLine y={userProfile.targetSpin} stroke="#ef4444" strokeDasharray="3 3" label={{ position: 'right', value: '目標回転', fill: '#ef4444', fontSize: 10 }} />
+                            )}
+
+                            <Tooltip 
+                              cursor={{ strokeDasharray: '3 3' }} 
+                              content={({ active, payload }) => {
+                                if (active && payload && payload.length) {
+                                  const d = payload[0].payload;
+                                  return (
+                                    <div className="bg-slate-900 border border-slate-600 p-2 rounded text-xs text-white">
+                                      <p className="font-bold" style={{color: getPitchColor(d.type)}}>{d.type}</p>
+                                      <p>球速: {d.velo.toFixed(1)} km/h</p>
+                                      <p>回転数: {Math.round(d.spin)} rpm</p>
+                                    </div>
+                                  );
+                                }
+                                return null;
+                              }}
+                            />
+                            <Scatter name="All Pitches" data={filteredPitches} onClick={(e) => { const p = e.payload || e; if (p) setSelectedPitch(p); }}>
+                               {filteredPitches.map((entry, index) => (
+                                  <Cell key={`cell-${index}`} fill={getPitchColor(entry.type)} strokeWidth={1} stroke="#fff" />
+                               ))}
+                            </Scatter>
+                          </ScatterChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Data Table */}
+                  <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden flex flex-col h-[400px] shadow-md">
+                      <div className="p-3 border-b border-slate-700 bg-slate-800/50">
+                        <h3 className="text-white font-bold text-xs flex items-center gap-2"><FileText size={14} className="text-yellow-500" /> 詳細データ</h3>
+                      </div>
+                      <div className="overflow-auto flex-grow">
+                        <table className="w-full text-xs text-left text-slate-300 whitespace-nowrap">
+                          <thead className="text-[10px] text-yellow-500 uppercase bg-slate-900 sticky top-0 z-10">
+                            <tr>
+                              <th 
+                                className="px-3 py-2 cursor-pointer hover:bg-slate-800 transition-colors flex items-center gap-1 group"
+                                onClick={() => setSortOrder(prev => prev === 'desc' ? 'asc' : 'desc')}
+                              >
+                                日付 
+                                {sortOrder === 'desc' ? <ArrowDown size={10} className="text-yellow-500" /> : <ArrowUp size={10} className="text-yellow-500" />}
+                              </th>
+                              <th className="px-3 py-2">球種</th>
+                              <th className="px-3 py-2 text-right">球速</th>
+                              <th className="px-3 py-2 text-right">回転数</th>
+                              <th className="px-3 py-2 text-right">回転効率</th>
+                              <th className="px-3 py-2 text-right">縦変化</th>
+                              <th className="px-3 py-2 text-right">横変化</th>
+                              <th className="px-3 py-2 text-right">Tilt</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredPitches.map((pitch) => (
+                              <tr key={pitch.id} onClick={() => setSelectedPitch(pitch)} className="border-b border-slate-700 hover:bg-yellow-600/20 cursor-pointer">
+                                <td className="px-3 py-2 text-slate-400 font-mono">{pitch.date.slice(5)}</td>
+                                <td className="px-3 py-2"><span className="px-2 py-0.5 rounded text-[10px] font-bold text-white" style={{ backgroundColor: getPitchColor(pitch.type) }}>{pitch.type}</span></td>
+                                <td className="px-3 py-2 text-right font-bold text-white">{pitch.velo.toFixed(1)}</td>
+                                <td className="px-3 py-2 text-right">{Math.round(pitch.spin)}</td>
+                                <td className="px-3 py-2 text-right">{pitch.eff ? Number(pitch.eff).toFixed(1) + '%' : '-'}</td>
+                                <td className="px-3 py-2 text-right text-slate-200">{pitch.ivb.toFixed(1)}</td>
+                                <td className="px-3 py-2 text-right text-slate-200">{pitch.hb.toFixed(1)}</td>
+                                <td className="px-3 py-2 text-right text-slate-400">{formatTiltToClock(pitch.tilt)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                  </div>
+                </>
+              ) : (
+                <div className="text-center py-10 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-800 border-dashed mt-4">
+                  <Database size={32} className="mx-auto mb-2 opacity-50" />
+                  <p>該当する計測データはありません。</p>
+                  <p className="text-xs mt-1">選択中の球種・日付を変更するか、CSVをアップロードしてください。</p>
+                </div>
+              )}
+            </>
+
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
